@@ -1,0 +1,10 @@
+[Unit]
+Description=Enfoque OS - reconcile authorized LAN printer shares after DHCP change
+After=network-online.target cups.service
+Wants=network-online.target
+ConditionPathExists=!/run/live/medium
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/enfoque-printer-lan reconcile
+TimeoutStartSec=120
+UMask=0077

@@ -239,12 +239,20 @@ def validated_release(release, folder):
         downloaded.append(dest)
     deps = subprocess.check_output(["dpkg-deb", "-f", str(downloaded[0]), "Depends"],
                                    text=True, timeout=35)
-    if f"{PRINTER} (>= {pkgver})" not in deps:
-        raise ValueError("Core lacks matching printer-bank dependency")
+    validate_printer_dependency(deps, pkgver)
     return {"version": version, "tag": tag, "sha": source["commit"],
             "runId": source["runId"], "runNumber": run_number,
             "isoSha256": iso["sha256"], "packages": downloaded,
             "releaseUrl": release["html_url"]}
+
+
+def validate_printer_dependency(deps, provided_version):
+    """The signed CI bank can satisfy a stable core's older compatible floor."""
+    matches = re.findall(r"(?:^|,)\s*" + re.escape(PRINTER) + r"\s*\(>= ([0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*)\)\s*(?=,|$)", deps)
+    if len(matches) != 1 or subprocess.run(
+            ["dpkg", "--compare-versions", provided_version, "ge", matches[0]],
+            check=False).returncode != 0:
+        raise ValueError("CI printer bank does not satisfy core dependency")
 
 
 def publish(release_info):

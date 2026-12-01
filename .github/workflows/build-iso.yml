@@ -15,6 +15,8 @@ on:
     paths:
       - 'config/**'
       - 'scripts/build-iso.sh'
+      - 'scripts/sync-release-version.py'
+      - 'test/test_printer_lan_112.py'
       - 'scripts/check-project.sh'
       - 'test/test_release_043.py'
       - 'test/test_release_044.py'
@@ -75,6 +77,9 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Synchronize boot versions from the OS release
+        run: python3 scripts/sync-release-version.py
 
       - name: Stage exact WindowsModern 1.1.1 and Aerobird v6 HDPI visual assets
         run: python3 scripts/stage-visual-assets.py
@@ -158,6 +163,9 @@ jobs:
           revision=$(sed -n 's/^PACKAGE_REVISION="\([1-9][0-9]*\)"/\1/p' config/includes.chroot/etc/enfoque-os-release)
           test "$(dpkg-deb -f "$pkg" Version)" = "${version}-${revision:-1}"
           dpkg-deb --contents "$pkg" > "$RUNNER_TEMP/enfoque-core-package-contents.txt"
+          for required in usr/local/sbin/enfoque-printer-lan etc/systemd/system/enfoque-printer-lan.service etc/systemd/system/enfoque-printer-lan.timer; do
+            grep -Fq "$required" "$RUNNER_TEMP/enfoque-core-package-contents.txt"
+          done
           grep -Fq 'usr/local/sbin/enfoque-update' "$RUNNER_TEMP/enfoque-core-package-contents.txt"
           grep -Fq 'etc/xdg/mimeapps.list' "$RUNNER_TEMP/enfoque-core-package-contents.txt"
           for required in etc/xdg/xfce4/kiosk/kioskrc etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml; do
@@ -196,6 +204,7 @@ jobs:
           grep -Fq 'systemctl enable enfoque-live-session.service' config/hooks/normal/104-enfoque-live-autologin.hook.chroot
 
       - name: Upload signed-repo-ready APT core package
+        continue-on-error: ${{ github.ref == 'refs/heads/release/enfoque-os' }}
         uses: actions/upload-artifact@v4
         with:
           name: enfoque-os-core-${{ github.run_number }}
@@ -236,6 +245,7 @@ jobs:
           EOF
 
       - name: Upload full ISO and checksums to GitHub Actions artifacts
+        if: github.ref != 'refs/heads/release/enfoque-os'
         uses: actions/upload-artifact@v4
         with:
           name: enfoque-os-iso-full-${{ github.run_number }}
@@ -246,6 +256,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload every ISO chunk and integrity manifest
+        if: github.ref != 'refs/heads/release/enfoque-os'
         uses: actions/upload-artifact@v4
         with:
           name: enfoque-os-iso-parts-${{ github.run_number }}

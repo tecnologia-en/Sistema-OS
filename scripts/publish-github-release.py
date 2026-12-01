@@ -128,6 +128,6 @@ if __name__ == "__main__":
         ("SHA256SUMS", "SHA256_PARTS", "LEIA-ME.txt", "UPDATE_MANIFEST.json")]
     paths += [root / "config/packages.chroot" / p["filename"] for p in manifest["packages"]]
     publish(repo, tag, sha, paths, "Enfoque OS " + manifest["version"] + " - ISO e atualizacao",
-            "ISO e pacotes verificados. Preserva Evince e N960K; mitigacao AnyDesk X11. "
+            "ISO e pacotes verificados. Inclui compartilhamento LAN dinamico e versao de boot sincronizada. "
             "A VPS valida a procedencia e publica APT quando nao houver campanha ativa. "
             "Nenhuma estacao e atualizada automaticamente.")

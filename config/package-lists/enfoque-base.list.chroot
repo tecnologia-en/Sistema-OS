@@ -139,6 +139,7 @@ printer-driver-gutenprint
 printer-driver-escpr
 printer-driver-hpcups
 avahi-daemon
+avahi-utils
 
 xcape
 xserver-xorg-video-all

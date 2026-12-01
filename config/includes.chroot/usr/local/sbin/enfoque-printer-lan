@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Maintain explicitly authorized LAN CUPS shares across DHCP renewals."""
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit, parse_qs
+
+STATE = Path("/var/lib/enfoque-os/printer-lan")
+CUPS = Path("/etc/cups/cupsd.conf")
+FW = Path("/etc/enfoque-os/firewall.nft")
+QUEUE = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+IFACE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+THERMAL = re.compile(r"(?i)bematech|thermal|termica|t[eé]rmica|receipt|elgin|epson.tm|cupom|drawer")
+PRIVATE = tuple(ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+RULE = re.compile(r'(?m)^add rule inet enfoque_guard input (?:iifname "([^"]+)" )?ip saddr ([0-9.]+/[0-9]+) ip daddr ([0-9.]+) tcp dport 631 accept[ \t]*$')
+LISTEN = re.compile(r"(?m)^Listen ([0-9.]+):631[ \t]*$")
+HOST = re.compile(r"(?i)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local")
+ENV = {**os.environ, "LC_ALL":"C"}
+
+def run(*args, timeout=15, check=True):
+    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=timeout, env=ENV)
+
+def approved_network(value):
+    net=ipaddress.IPv4Network(value,strict=True)
+    if not 24 <= net.prefixlen <= 28 or not any(net.subnet_of(p) for p in PRIVATE):
+        raise ValueError("Only a narrow private shop LAN is supported")
+    return net
+
+def lan_rule(cups,firewall):
+    rules=list(RULE.finditer(firewall))
+    if not rules:return None
+    if len(rules)!=1 or len(re.findall(r"(?m)^.*tcp dport 631 accept[ \t]*$",firewall))!=1:
+        raise ValueError("Ambiguous CUPS firewall rules; manual adoption required")
+    m=rules[0];net=approved_network(m[2]);old=ipaddress.IPv4Address(m[3])
+    if old not in net or (m[1] and not IFACE.fullmatch(m[1])):
+        raise ValueError("Invalid existing LAN rule")
+    listeners=list(LISTEN.finditer(cups))
+    if len(listeners)!=1 or listeners[0][1]!=str(old):
+        raise ValueError("Existing CUPS listener and firewall disagree")
+    for line in cups.splitlines():
+        if re.match(r"^\s*(?:Listen|Port)\s",line,re.I):
+            if line.strip() not in {f"Listen {old}:631","Listen localhost:631","Listen 127.0.0.1:631","Listen [::1]:631","Listen /run/cups/cups.sock"}:
+                raise ValueError("Unexpected CUPS listener")
+    for loc in ("/","/admin","/admin/conf","/admin/log"):
+        section=re.search(r"(?ms)^<Location "+re.escape(loc)+r">[ \t]*\n(.*?)^</Location>",cups)
+        if not section:raise ValueError("Missing ACL "+loc)
+        allowed=set(re.findall(r"(?mi)^[ \t]*Allow(?: from)?[ \t]+([^\n]+?)[ \t]*$",section[1]))
+        if not allowed.issubset({"localhost","127.0.0.1","::1"} | ({str(net)} if loc=="/" else set())):
+            raise ValueError("Broad CUPS ACL "+loc)
+        if loc=="/" and str(net) not in allowed:raise ValueError("LAN ACL missing")
+        if loc!="/" and not allowed:raise ValueError("Local admin ACL missing")
+    return m,listeners[0],net,old
+
+def select_address(interfaces,net,iface=None):
+    result=[]
+    for d in interfaces:
+        name=d.get("ifname","");mac=d.get("address","").lower()
+        if not IFACE.fullmatch(name) or name=="lo" or (iface and name!=iface):continue
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",mac):continue
+        for a in d.get("addr_info",[]):
+            try:ip=ipaddress.IPv4Address(a["local"])
+            except (ValueError,KeyError):continue
+            if ip in net and a.get("prefixlen")==net.prefixlen and a.get("scope")=="global":
+                result.append((name,str(ip),mac))
+    if len(result)!=1:raise ValueError("No unique address on approved shop LAN")
+    return result[0]
+
+def render(cups,firewall,rule,iface,ip):
+    m,listen,net,old=rule
+    if ipaddress.IPv4Address(ip) not in net or not IFACE.fullmatch(iface):
+        raise ValueError("New address outside approved LAN")
+    c=cups[:listen.start()]+f"Listen {ip}:631"+cups[listen.end():]
+    for key,value in (("Browsing","Yes"),("BrowseLocalProtocols","dnssd")):
+        c,n=re.subn(r"(?mi)^"+key+r"[ \t]+[^\n]+$",key+" "+value,c)
+        if n>1:raise ValueError("Ambiguous "+key)
+        if not n:c=c.rstrip()+"\n"+key+" "+value+"\n"
+    f=firewall[:m.start()]+f'add rule inet enfoque_guard input iifname "{iface}" ip saddr {net} ip daddr {ip} tcp dport 631 accept'+firewall[m.end():]
+    return c,f
+
+def atomic(path,content):
+    st=path.stat() if path.exists() else None
+    fd,tmp=tempfile.mkstemp(prefix=".enfoque-lan-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w") as f:f.write(content);f.flush();os.fsync(f.fileno())
+        if st:
+            os.chown(tmp,st.st_uid,st.st_gid)
+            os.chmod(tmp,st.st_mode & 0o777)
+        else:os.chmod(tmp,0o600)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+def avahi():
+    run("systemctl","enable","--now","avahi-daemon.service",timeout=25)
+
+def local_shared():
+    import cups
+    p=cups.Connection().getPrinters();shared=[]
+    for name,a in p.items():
+        if not a.get("printer-is-shared"):continue
+        uri=a.get("device-uri","")
+        if not uri.startswith(("usb://","ipp://127.0.0.1:","ipp://localhost:")):
+            raise ValueError("Shared non-local queue; refusing implicit changes")
+        if THERMAL.search(name+" "+a.get("printer-make-and-model","")) or not QUEUE.fullmatch(name):
+            raise ValueError("Thermal/unknown queue must never be exposed")
+        shared.append(name)
+    return shared
+
+def probe(ip,queue):
+    uri=f"ipp://{ip}:631/printers/{queue}"
+    r=run("ipptool","-T","4","-tv",uri,"/usr/share/cups/ipptool/get-printer-attributes.test",timeout=8)
+    name=re.search(r"(?m)^\s*printer-name \([^)]+\) = ([^\n]+)$",r.stdout)
+    uid=re.search(r"(?mi)^\s*printer-uuid \([^)]+\) = urn:uuid:([0-9a-f-]+)$",r.stdout)
+    model=re.search(r"(?m)^\s*printer-make-and-model \([^)]+\) = ([^\n]+)$",r.stdout)
+    if not name or name[1]!=queue or not uid or not UUID.fullmatch(uid[1]) or not model or THERMAL.search(queue+" "+model[1]):
+        raise ValueError("Remote shared queue identity not verified")
+    return uid[1].lower()
+
+def reconcile():
+    if Path("/run/live/medium").exists():return
+    if not CUPS.is_file() or not FW.is_file():return
+    if CUPS.is_symlink() or FW.is_symlink():raise ValueError("Symlink configuration refused")
+    c=CUPS.read_text();f=FW.read_text();rule=lan_rule(c,f)
+    if rule is None:return
+    queues=local_shared()
+    if not queues:return
+    m,_,net,old=rule
+    STATE.mkdir(parents=True,mode=0o700,exist_ok=True)
+    if STATE.is_symlink() or STATE.stat().st_uid!=0:raise ValueError("Unsafe state directory")
+    record=STATE/"host.json"
+    saved=json.loads(record.read_text()) if record.is_file() else None
+    if saved and (saved["subnet"]!=str(net) or (m[1] and saved["interface"]!=m[1])):
+        raise ValueError("Approved interface/network changed; TI must re-enroll")
+    iface,ip,mac=select_address(json.loads(run("ip","-j","addr","show").stdout),net,saved["interface"] if saved else m[1])
+    if saved and saved["mac"]!=mac:raise ValueError("NIC identity changed; re-enroll required")
+    newc,newf=render(c,f,rule,iface,ip)
+    if (newc,newf)==(c,f):
+        if run("systemctl","is-active","--quiet","avahi-daemon.service",check=False).returncode:avahi()
+        if not saved:atomic(record,json.dumps({"subnet":str(net),"interface":iface,"mac":mac})+"\n")
+        return
+    if "is now printing" in run("lpstat","-p").stdout:
+        print("Active print; DHCP reconcile deferred");return
+    backup=STATE/"backups"/(time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+"-"+str(os.getpid()))
+    backup.mkdir(parents=True,mode=0o700);shutil.copy2(CUPS,backup/CUPS.name);shutil.copy2(FW,backup/FW.name)
+    try:
+        atomic(CUPS,newc);atomic(FW,newf)
+        run("cupsd","-t");run("nft","--check","-f",str(FW))
+        avahi()
+        run("systemctl","reload","enfoque-firewall.service")
+        run("systemctl","restart","cups.service",timeout=35)
+        with socket.create_connection((ip,631),timeout=4):pass
+        for q in queues:probe(ip,q)
+        atomic(record,json.dumps({"subnet":str(net),"interface":iface,"mac":mac})+"\n")
+    except Exception:
+        atomic(CUPS,c);atomic(FW,f)
+        run("systemctl","reload","enfoque-firewall.service",check=False)
+        run("systemctl","restart","cups.service",check=False,timeout=35)
+        raise
+    print(json.dumps({"old_ip":str(old),"ip":ip,"interface":iface,"queues":queues,"backup":str(backup)}))
+
+def destination(uri):
+    u=urlsplit(uri)
+    if (u.scheme!="ipp" or u.port!=631 or u.username or u.password or u.query or u.fragment
+            or not u.hostname or not u.path.startswith("/printers/") or not QUEUE.fullmatch(u.path[len("/printers/"):])):
+        raise ValueError("Use ipp://IP_OR_HOST.local:631/printers/QUEUE")
+    host=u.hostname;queue=u.path[len("/printers/"):]
+    if HOST.fullmatch(host):
+        r=run("avahi-resolve-host-name","-4",host,timeout=7).stdout.strip().split()
+        if len(r)!=2:raise ValueError("mDNS host did not resolve uniquely")
+        ip=ipaddress.IPv4Address(r[1])
+    else:ip=ipaddress.IPv4Address(host)
+    route=json.loads(run("ip","-j","route","get",str(ip)).stdout)
+    if len(route)!=1 or route[0].get("gateway") or not route[0].get("dev"):
+        raise ValueError("Not directly connected to printer LAN")
+    dev=route[0]["dev"]
+    if dev=="lo" or not IFACE.fullmatch(dev):raise ValueError("Not a remote shop LAN")
+    interfaces=json.loads(run("ip","-j","-4","addr","show","dev",dev).stdout)
+    nets=[ipaddress.IPv4Network(f'{a["local"]}/{a["prefixlen"]}',strict=False) for d in interfaces for a in d.get("addr_info",[]) if a.get("scope")=="global" and a.get("local")==route[0].get("prefsrc")]
+    if len(nets)!=1 or ip not in approved_network(str(nets[0])):raise ValueError("Target outside approved LAN")
+    return str(ip),queue
+
+def stable_uri(discovery,uuid):
+    matches=set()
+    for line in discovery.splitlines():
+        fields=line.strip().split(None,1)
+        if len(fields)!=2 or fields[0]!="network":continue
+        try:
+            u=urlsplit(fields[1])
+            if u.scheme!="dnssd" or u.username or u.password or u.fragment:continue
+            if not u.netloc.lower().endswith(("._ipp._tcp.local","._ipps._tcp.local")):continue
+            params=parse_qs(u.query)
+            if params.get("uuid",[])==[uuid] or params.get("uuid",[])==[uuid.upper()]:matches.add(fields[1])
+        except ValueError:continue
+    secure={m for m in matches if "._ipps._tcp.local/" in m.lower()}
+    candidates=secure or matches
+    if len(candidates)!=1:raise ValueError("No unique DNS-SD service with verified printer UUID")
+    return next(iter(candidates))
+
+def enroll_client(queue,uri,dry=False):
+    if not QUEUE.fullmatch(queue) or THERMAL.search(queue):raise ValueError("Invalid non-thermal queue")
+    if dry:
+        print(json.dumps({"queue":queue,"uri":uri,"mode":"dns-sd-uuid","changes":False}));return
+    avahi()
+    ip,remote=destination(uri);uuid=probe(ip,remote)
+    stable=stable_uri(run("lpinfo","-v",timeout=30).stdout,uuid)
+    old=run("lpstat","-v",queue,check=False)
+    if old.returncode==0:
+        previous=old.stdout.strip().split(": ",1)[1]
+        if previous==stable:return
+        prior=urlsplit(previous)
+        if prior.scheme!="ipp" or prior.path!="/printers/"+remote or prior.port!=631:
+            raise ValueError("Existing queue does not match approved legacy target")
+        if "is now printing" in run("lpstat","-p",queue).stdout:raise ValueError("Queue is printing; retry later")
+        run("lpadmin","-p",queue,"-v",stable)
+    else:
+        run("lpadmin","-p",queue,"-E","-v",f"ipp://{ip}:631/printers/{remote}","-m","everywhere","-o","printer-is-shared=false")
+        try:run("lpadmin","-p",queue,"-v",stable)
+        except Exception:
+            run("lpadmin","-x",queue,check=False);raise
+    print(json.dumps({"queue":queue,"uri":stable,"printer_uuid":uuid}))
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="action",required=True)
+    sub.add_parser("reconcile")
+    c=sub.add_parser("client");c.add_argument("--queue",required=True);c.add_argument("--uri",required=True);c.add_argument("--dry-run",action="store_true")
+    args=p.parse_args()
+    if os.geteuid()!=0 and not getattr(args,"dry_run",False):p.error("TI/root required")
+    if args.action=="client":enroll_client(args.queue,args.uri,args.dry_run)
+    else:
+        with open("/run/lock/enfoque-printer-lan.lock","a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX);reconcile()
+
+if __name__=="__main__":
+    try:main()
+    except (OSError,ValueError,RuntimeError,KeyError,subprocess.SubprocessError) as error:
+        print("Enfoque printer LAN:",str(error)[:400],file=sys.stderr);sys.exit(1)
+

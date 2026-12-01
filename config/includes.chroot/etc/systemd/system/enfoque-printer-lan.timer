@@ -1,0 +1,9 @@
+[Unit]
+Description=Check opted-in CUPS LAN sharing every minute
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=enfoque-printer-lan.service
+[Install]
+WantedBy=timers.target

@@ -9,6 +9,7 @@ if [[ -z "${PYTHONPYCACHEPREFIX:-}" ]]; then
   trap 'rm -rf -- "$ENFOQUE_CHECK_PYCACHE_DIR"' EXIT
 fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 "$ROOT/scripts/sync-release-version.py" --check
 for script in "$ROOT"/scripts/*.sh; do bash -n "$script"; echo "OK bash: $(basename "$script")"; done
 sh -n "$ROOT/config/includes.chroot/usr/local/bin/enfoque-diagnostico"
 for f in "$ROOT/config/package-lists/enfoque-base.list.chroot" "$ROOT/config/includes.chroot/etc/apt/apt.conf.d/90enfoque-piloto" "$ROOT/config/includes.chroot/etc/enfoque-os-release" "$ROOT/config/includes.binary/LEIA-ME.txt"; do
@@ -81,6 +82,7 @@ python3 -m unittest discover -s "$ROOT/test" -p "test_printer_meter_052.py" -q
 python3 -m unittest discover -s "$ROOT/test" -p "test_printer_drawer_defaults.py" -q
 python3 -m unittest discover -s "$ROOT/test" -p "test_print_pages_048.py" -q
 python3 -m unittest discover -s "$ROOT/test" -p "test_ipp_recovery_111.py" -q
+python3 -m unittest discover -s "$ROOT/test" -p "test_printer_lan_112.py" -q
 bash -n "$ROOT/scripts/stage-canfoque-iso.sh"
 sh -n "$ROOT/config/hooks/normal/105-enfoque-canfoque.hook.chroot"
 sh -n "$ROOT/config/hooks/normal/106-enfoque-print-pages.hook.chroot"

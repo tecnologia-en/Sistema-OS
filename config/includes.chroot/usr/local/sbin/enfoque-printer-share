@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Enfoque OS: opt-in, LAN-only CUPS sharing for one non-thermal local printer.
 
-Not an automatic daemon. Only authorized IT administrators run explicit
-'share' or 'client' commands. No CUPS job is submitted, no PC is updated.
+Only authorized IT administrators opt into sharing. The native LAN timer
+maintains authorized sharing across DHCP renewals. No CUPS job is submitted.
 """
 import argparse
 import ipaddress
@@ -73,6 +73,12 @@ def configured_share(cups, firewall, ip, subnet, iface):
         if cups.count(loc) != 1:
             raise ValueError("Unexpected CUPS root policy; manual audit required")
         cups = cups.replace(loc, updated, 1)
+    for key, value in (("Browsing", "Yes"), ("BrowseLocalProtocols", "dnssd")):
+        cups, count = re.subn(r"(?mi)^" + key + r"[ \t]+[^\n]+$", key + " " + value, cups)
+        if count > 1:
+            raise ValueError("Unexpected CUPS discovery configuration")
+        if not count:
+            cups = cups.rstrip() + "\n" + key + " " + value + "\n"
     # CUPS admin endpoints remain localhost-only, even when / permits LAN reads.
     for section in ("/admin", "/admin/conf", "/admin/log"):
         regex = re.compile(r"(<Location " + re.escape(section) + r">)(.*?)(</Location>)", re.S)
@@ -149,6 +155,7 @@ def share(queue, addr, subnet, iface, dry):
         call("/usr/sbin/nft", "--check", "-f", str(FW))
         call("/usr/sbin/lpadmin", "-p", queue, "-o", "printer-is-shared=true")
         call("/usr/bin/systemctl", "reload", "enfoque-firewall.service")
+        call("/usr/bin/systemctl", "enable", "--now", "avahi-daemon.service", timeout=25)
         call("/usr/bin/systemctl", "restart", "cups.service", timeout=25)
         call("/usr/bin/lpstat", "-h", str(ip), "-p", queue)
     except Exception:
@@ -162,41 +169,18 @@ def share(queue, addr, subnet, iface, dry):
         except Exception:
             pass
         raise
+    call("/usr/bin/systemctl", "enable", "--now", "enfoque-printer-lan.timer")
+    call("/usr/local/sbin/enfoque-printer-lan", "reconcile", timeout=120)
     print(json.dumps({"ok":True, "queue":queue, "ipp_url":f"ipp://{ip}:631/printers/{queue}",
                       "backup":str(slot), "previous_status":before.strip()},ensure_ascii=False))
 
 
 def client(queue, uri, dry):
-    if not QUEUE_RE.fullmatch(queue):
-        raise ValueError("Invalid client CUPS queue name")
-    from urllib.parse import urlsplit
-    parsed = urlsplit(uri)
-    if parsed.scheme != "ipp" or parsed.username or parsed.password or not QUEUE_PATH.fullmatch(parsed.path):
-        raise ValueError("Expected explicit ipp://PRIVATE_IP:631/printers/QUEUE")
-    if parsed.port != 631 or parsed.query or parsed.fragment or not parsed.hostname:
-        raise ValueError("Unexpected IPP endpoint format")
-    address = ipaddress.IPv4Address(parsed.hostname)
-    if not address.is_private or address.is_loopback or address.is_link_local:
-        raise ValueError("IPP target must be a private corporate LAN IP")
-    current = call("/usr/bin/lpstat", "-d", check=False).stdout
+    args = ["/usr/local/sbin/enfoque-printer-lan", "client", "--queue", queue, "--uri", uri]
     if dry:
-        print(json.dumps({"queue":queue,"uri":uri,"system_default_before":current.strip()}))
-        return
-    with tempfile.TemporaryDirectory(prefix="enfoque-client-") as _:
-        # Existing name with a different URI is not overwritten silently.
-        other = call("/usr/bin/lpstat", "-v", queue, check=False)
-        if other.returncode == 0:
-            if uri not in other.stdout:
-                raise RuntimeError("Queue already exists with a different URI")
-        else:
-            call("/usr/sbin/lpadmin", "-p", queue, "-E", "-v", uri, "-m", "everywhere",
-                 "-D", "Impressora compartilhada da Enfoque")
-        if "destino padrão do sistema: " in current or "system default destination: " in current:
-            previous = current.strip().rsplit(" ", 1)[-1]
-            current_after = call("/usr/bin/lpstat", "-d").stdout
-            if previous not in current_after:
-                call("/usr/sbin/lpadmin", "-d", previous)
-    print(json.dumps({"ok":True, "queue":queue, "ipp_url":uri},ensure_ascii=False))
+        args.append("--dry-run")
+    result = call(*args, timeout=60)
+    print(result.stdout.strip())
 
 
 def main():
