@@ -1,5 +1,5 @@
 [Unit]
-Description=Enfoque OS - recuperar bloqueio IPP confirmado sem reimprimir documentos
+Description=Enfoque OS - recuperar filas CUPS apos falhas automaticas
 After=cups.service
 ConditionPathExists=!/run/live/medium
 ConditionPathExists=!/etc/enfoque-os/disable-ipp-recovery
