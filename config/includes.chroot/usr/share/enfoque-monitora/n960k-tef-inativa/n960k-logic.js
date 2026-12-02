@@ -78,6 +78,36 @@
     }
     return normalized;
   }
+  // A discount is already authorized/calculated by SIGE. Never invent or prorate one.
+  function paymentTotals(grossText, discountedText, discountText) {
+    const gross = centsFromBRL(grossText);
+    if (gross == null) throw new Error('Total bruto do SIGE nao identificado.');
+    const discount = String(discountText || '').trim() ? centsFromBRL(discountText) : null;
+    if (String(discountText || '').trim() && discount == null)
+      throw new Error('Valor do desconto do SIGE invalido.');
+    if (discountedText) {
+      const match = String(discountedText).trim().match(/^Total com desconto\s+R\$\s*([\d.,]+)$/i);
+      const net = match ? centsFromBRL(match[1]) : null;
+      if (net == null || net >= gross || (discount != null && gross - net !== discount))
+        throw new Error('Desconto e total liquido do SIGE divergem. Revise antes de cobrar.');
+      return {grossCents:gross, netCents:net, discountCents:gross-net};
+    }
+    if (discount > 0) throw new Error('Aguarde o SIGE atualizar o total com desconto.');
+    return {grossCents:gross, netCents:gross, discountCents:0};
+  }
+  function singleDiscountCorrection(rows, totals) {
+    return totals.discountCents > 0 && totals.netCents > 0 && rows.length === 1 &&
+      rows[0].terminal && rows[0].amountCents === totals.grossCents ? totals.netCents : null;
+  }
+  function validatePaymentBalance(rows, totals) {
+    const sum = rows.reduce((n,r)=>n+r.amountCents,0);
+    const cash = rows.filter(r=>plain(r.methodText).toLowerCase()==='dinheiro').reduce((n,r)=>n+r.amountCents,0);
+    const change = sum-totals.netCents;
+    // Only physical cash may cover change; do not silently lower a mixed TEF payment.
+    if (change < 0 || change > cash || totals.netCents <= 0)
+      throw new Error('Pagamentos nao conferem com o total liquido. Revise valores no SIGE antes de cobrar.');
+    return rows;
+  }
   function rowFingerprint(rows) {
     return JSON.stringify(rows.map(r => [r.methodText, r.amountCents, r.condition, r.creditDescriptor, r.installmentsField]));
   }
@@ -88,6 +118,6 @@
       needsModal: r.method === 'CREDIT' && r.kind !== 'vista'
     }));
   }
-  return {plain, centsFromBRL, paymentType, installmentsKind, installmentRange, ensureRows, rowFingerprint, receiptSummary};
+  return {plain, centsFromBRL, paymentType, installmentsKind, installmentRange, ensureRows, paymentTotals, singleDiscountCorrection, validatePaymentBalance, rowFingerprint, receiptSummary};
 });
 

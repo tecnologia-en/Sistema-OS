@@ -88,16 +88,45 @@
         creditDescriptor:desc?.value||'', installmentsField:parcelas?.value||''};
     });
   }
-  function readTotal() {
+  function readPaymentTotals() {
     const p = byId('contentPagamentos');
     const total = p?.querySelector('#totalPagamento #totalPedido') || p?.querySelector('#totalPedido');
-    return logic.centsFromBRL(text(total));
+    const grossText = [...(total?.childNodes||[])].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').trim();
+    const discounted = [...(total?.querySelectorAll('span')||[])].find(n=>visible(n)&&/^Total com desconto/i.test(text(n)));
+    const discount = p?.querySelector('#txtDesconto');
+    return logic.paymentTotals(grossText,discounted?text(discounted):'',discount?.value||'');
+  }
+  function readTotal() { return readPaymentTotals().netCents; }
+  function syncDiscountBeforeCharge() {
+    // Only before a new transaction: never alter a row after a payment was sent.
+    if(state.session||state.busy)return;
+    const rows=logic.ensureRows(rawRows());
+    if(!rows.some(r=>r.terminal))return;
+    const totals=readPaymentTotals();
+    const corrected=logic.singleDiscountCorrection(rows,totals);
+    if(corrected==null)return;
+    const received=byId('contentPagamentos')?.querySelector('input[ng-model="valorRecebido"]');
+    if(!visible(received)||received.disabled||received.readOnly||logic.centsFromBRL(received.value)!==totals.grossCents)
+      throw new Error('Ajuste o Valor Recebido para '+brl(corrected)+' no SIGE antes de cobrar.');
+    // Real native Angular input -> valorRecebidoChanged() updates pagamentos[0].ValorPagamento,
+    // which is the actual object posted by SIGE in savevenda. No DOM-only fake and no direct API call.
+    received.value=(corrected/100).toFixed(2).replace('.',',');
+    received.dispatchEvent(new Event('input',{bubbles:true}));
+    received.dispatchEvent(new Event('change',{bubbles:true}));
+    const updated=logic.ensureRows(rawRows());
+    if(updated.length!==1||updated[0].method!==rows[0].method||updated[0].amountCents!==corrected||
+       logic.centsFromBRL(received.value)!==corrected||readTotal()!==corrected)
+      throw new Error('SIGE nao confirmou Valor Recebido de '+brl(corrected)+'. Confira a linha antes de cobrar.');
   }
   function snapshot() {
     const raw = rawRows();
     if (!raw.length) throw new Error('A lista de pagamentos ainda esta vazia. Adicione uma forma de pagamento antes de finalizar.');
-    const rows = logic.ensureRows(raw, readTotal());
-    return {rows, fingerprint:logic.rowFingerprint(rows), totalCents:readTotal()};
+    const rows=logic.ensureRows(raw);
+    // Payments not involving the terminal stay in the native SIGE flow.
+    if(!rows.some(r=>r.terminal))return {rows,fingerprint:logic.rowFingerprint(rows),totalCents:null};
+    const totals=readPaymentTotals();
+    logic.validatePaymentBalance(rows,totals);
+    return {rows, fingerprint:logic.rowFingerprint(rows), totalCents:totals.netCents};
   }
   function bridgeRuntime() {
     try {
@@ -506,7 +535,7 @@
     // credit descriptor / installment can mutate from other code; only compare payment amounts/types
     const old=s.rows.map(r=>r.index+':'+r.methodText+':'+r.amountCents).join('|');
     const now=current.rows.map(r=>r.index+':'+r.methodText+':'+r.amountCents).join('|');
-    if(old!==now)throw new Error('A lista de pagamentos mudou. Feche e revise a fila antes de iniciar outra cobranca.');
+    if(old!==now || current.totalCents!==s.totalCents)throw new Error('Valores ou desconto mudaram apos iniciar a cobranca. Confira a maquininha e revise a venda.');
   }
   function goToNext() {
     const session=state.session;
@@ -793,6 +822,8 @@
       if(activeSession.nativeInvoked || !visible(button)) {
         e.preventDefault();e.stopImmediatePropagation();return;
       }
+      // Never finalize a different amount than the one sent to the terminal.
+      try{stillSame()}catch(error){e.preventDefault();e.stopImmediatePropagation();showError(error);return;}
       // Explicit operator click is the native SIGE payment finish.
       // No agent state (sending/sent/error/busy) delays this click.
       activeSession.nativeInvoked=true;
@@ -820,11 +851,12 @@
     }
     syncCreditInputs();
     let cap;
-    try {cap=snapshot()}catch(error){
+    try {syncDiscountBeforeCharge();cap=snapshot()}catch(error){
       e.preventDefault();e.stopImmediatePropagation();
       state.lastError=error.message;
       if(state.session?.current){state.session.note=error.message;render()}
       else console.warn('[Enfoque N960K] Pagamentos invalidos:',error.message);
+      updateIndicator();
       return;
     }
     const prepared=cap.rows.filter(r=>r.terminal);
@@ -848,7 +880,7 @@
       }
       const old=s.rows.map(r=>r.index+':'+r.methodText+':'+r.amountCents).join('|');
       const now=cap.rows.map(r=>r.index+':'+r.methodText+':'+r.amountCents).join('|');
-      if(old!==now) {
+      if(old!==now || cap.totalCents!==s.totalCents) {
         if(!s.current && s.queue.every(q=>q.stage==='pending')) {
           // Cliente mudou de credito para debito, Pix ou parcelas antes da
           // cobranca. SIGE e fonte da verdade; nao descartar o pedido.

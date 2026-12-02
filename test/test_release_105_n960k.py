@@ -16,7 +16,7 @@ class EnfoqueN960KRelease105(unittest.TestCase):
     def test_published_release_and_inactive_manifest(self):
         self.assertGreaterEqual(tuple(map(int,__import__("re").search(r'VERSION="([0-9.]+)"',(TREE/"etc/enfoque-os-release").read_text()).group(1).split("."))),(1,0,5))
         m=json.loads((EXT/"manifest.json").read_text())
-        self.assertEqual(m["version"],"1.7.8.39")
+        self.assertEqual(m["version"],"1.7.8.40")
         self.assertEqual(m["background"]["service_worker"],"n960k-discovery-worker.js")
         self.assertTrue((EXT/"n960k-boot-ready.js").is_file())
         self.assertIn("n960k-boot-ready.js",(EXT/"n960k-discovery-worker.js").read_text())
@@ -26,8 +26,8 @@ class EnfoqueN960KRelease105(unittest.TestCase):
 
     def test_complete_cashier_extension_and_bridge_integrity(self):
         known={
-            "n960k-pdv.js":"55a48551adfc249171d8f2f4f060ddfb2e3038faae038894800048ed46513d61",
-            "n960k-logic.js":"e08d0f9b5bb317868e4223e2aaff92a35986e205b5af8db3c9ad8dbf3ce2805d",
+            "n960k-pdv.js":"af24c550a9c1fadf0d07d2d808f8294bdb5e2559dcf859371bfc7311396491bc",
+            "n960k-logic.js":"6ceab483c85de256d62309dcff46bb070190cc9a1d24ae83473d58e8fda7bf91",
             "n960k-background.js":"20c94c996094415e7747f53ab0bd1ce3a09c4f832efd818e596418f90c72c597",
         }
         for name,expected in known.items():

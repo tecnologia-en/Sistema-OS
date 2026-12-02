@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
+import {createRequire} from 'node:module';
+const logic=createRequire(import.meta.url)('../config/includes.chroot/usr/share/enfoque-monitora/n960k-tef-inativa/n960k-logic.js');
 
 const file='config/includes.chroot/usr/share/enfoque-monitora/n960k-tef-inativa/n960k-pdv.js';
 const text=readFileSync(file,'utf8');
@@ -62,7 +64,10 @@ function env(){
   addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn)},
   querySelectorAll:()=>[]
  };
- const win={EnfoqueN960KLogic:{paymentType:()=>null},addEventListener:()=>{},alert:m=>alerts.push(m)};
+ const paymentRow=new E('tbody');paymentRow.querySelector=sel=>sel==='tr:first-child'?paymentRow:sel.includes('.tbFormaPagamento')?{textContent:'Pix (Máquina)'}:sel==='.tbValor'?{textContent:'R$ 10,00'}:null;
+ const table=new E('table','tabelaPagamentos');table.querySelectorAll=sel=>sel==='tbody'?[paymentRow]:[];
+ payRoot.querySelector=sel=>sel.includes('totalPedido')?{childNodes:[{nodeType:3,textContent:'10,00'}],querySelectorAll:()=>[]}:null;
+ const win={EnfoqueN960KLogic:logic,addEventListener:()=>{},alert:m=>alerts.push(m)};
  const context={document:doc,window:win,Date:{now:()=>now},
   getComputedStyle:e=>({display:e._visible?'block':'none',visibility:'visible'}),
   chrome:{runtime:{sendMessage:(msg,callback)=>{requests.push(msg);callback(bridgeReply(msg))},lastError:null}},
@@ -137,7 +142,7 @@ test('N960K Finalizar SIGE is native after exactly 3 seconds for all agent stage
  for(const stage of ['sending','sent','error','pending']){
   const x=env();const {api}=x;
   const q={stage,finalizeAvailableAtMs:x.now+3000};
-  api.state.session={current:q,queue:[q],nativeInvoked:false};
+  api.state.session={current:q,queue:[q],nativeInvoked:false,totalCents:1000,rows:logic.ensureRows([{methodText:'Pix (Máquina)',amountText:'R$ 10,00'}])};
   let prevented=0,stopped=0;
   const event=()=>({type:'click',preventDefault:()=>prevented++,stopImmediatePropagation:()=>stopped++});
   api.begin(event(),x.finish);

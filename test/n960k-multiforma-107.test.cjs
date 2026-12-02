@@ -19,15 +19,23 @@ function fixture(rows,opts={}) {
   },extra);
   const finish=elt({id:'btnFinalizarVendaPagamentos',value:'FINALIZAR VENDA'});
   const cancel=elt({id:'btnVoltarPagamentos',value:'CANCELAR'});
+  const brl=cents=>(cents/100).toFixed(2).replace('.',',');
+  const sale={gross:opts.gross??null,discount:opts.discount??0};
+  const gross=()=>sale.gross??rows.reduce((a,x)=>a+x.cents,0);
+  const net=()=>gross()-sale.discount;
+  const received=elt({get value(){return brl(rows[0].cents)},dispatchEvent(){}});
+  Object.defineProperty(received,'value',{get:()=>brl(rows[0].cents),set(value){if(!opts.ignoreReceived)rows[0].cents=Math.round(Number(value.replace(',','.'))*100)}});
   const contentPay=elt({id:'contentPagamentos',querySelector(sel){
-    if(sel.includes('totalPedido'))return {textContent:'R$ '+rows.reduce((a,x)=>a+x.cents,0).toFixed(2).replace('.',',')};
+    if(sel.includes('totalPedido'))return {childNodes:[{nodeType:3,textContent:brl(gross())}],querySelectorAll(){return sale.discount?[elt({textContent:'Total com desconto R$ '+brl(net())})]:[]}};
+    if(sel==='#txtDesconto')return {value:brl(sale.discount)};
+    if(sel.includes('valorRecebido'))return received;
     return null;
   }});
   const makeRows=()=>rows.map(row=>elt({querySelector(sel){
     if(sel==='.tbFormaPagamento,.tbValor')return {textContent:'present'};
     if(sel==='tr:first-child')return this;
     if(sel==='.tbFormaPagamento')return {textContent:row.type};
-    if(sel==='.tbValor')return {textContent:'R$ '+row.cents.toFixed(2).replace('.',',')};
+    if(sel==='.tbValor')return {textContent:'R$ '+brl(row.cents)};
     if(sel.includes('CondicaoPagamento'))return {value:'0'};
     if(sel.includes('CredenciadoraCartao'))return {value:'CREDITO'};
     if(sel.includes('item.Parcelas'))return {value:'1'};
@@ -69,7 +77,7 @@ function fixture(rows,opts={}) {
   }}};
   class FakeDate extends Date{static now(){return now}}
   const sandbox={
-    console,crypto:{randomUUID(){return 'fake-session-'+(++idNum)}},
+    console,Event:class{constructor(type){this.type=type}},crypto:{randomUUID(){return 'fake-session-'+(++idNum)}},
     Date:FakeDate,document,chrome,getComputedStyle(){return {display:'block',visibility:'visible'}},
     setTimeout(fn,ms){if(ms<1000)queueMicrotask(fn);return 1},
     clearTimeout(){},setInterval(){return 1},clearInterval(){},
@@ -83,7 +91,7 @@ function fixture(rows,opts={}) {
   vm.runInContext(src,sandbox,{filename:'n960k-pdv.js'});
   const qa=sandbox.__qa;
   return {
-    qa,calls,jobs,finish,cancel,confirmations,
+    qa,calls,jobs,finish,cancel,confirmations,sale,rows,
     advance(ms){now+=ms},
     setApproval(value){approval=value},
     paymentDone(){paymentVisible=false},
@@ -188,4 +196,20 @@ async function pixThenDebit(){
   assert.ok(actions.indexOf('ack')<actions.lastIndexOf('home'));
   console.log('PASS PIX -> venda concluida -> ACK -> DEBIT, sem timeout ou duplicacao');
 }
-(async()=>{await pixThenDebit();await twoRows();await threeRows();await mixed();await failure();await single();console.log('ALL FIVE TESTS PASSED')})().catch(err=>{console.error(err);process.exitCode=1});
+async function discountCases(){
+  const f=fixture([{type:'Pix (Máquina)',cents:5990}],{gross:5990,discount:359});
+  f.qa.begin(f.event(),f.finish);await tick();
+  assert.equal(f.rows[0].cents,5631);assert.equal(f.calls.find(c=>c.action==='home').payload.amountCents,5631);
+  f.sale.discount=400;f.advance(3001);const ev=f.event();f.qa.begin(ev,f.finish);
+  assert.equal(ev.prevented,true);assert.ok(f.qa.state.session);assert.equal(f.calls.filter(c=>c.action==='home').length,1);
+  const stale=fixture([{type:'Pix (Máquina)',cents:5990}],{gross:5990,discount:359,ignoreReceived:true});
+  stale.qa.begin(stale.event(),stale.finish);await tick();assert.equal(stale.calls.filter(c=>c.action==='home').length,0);
+  const mixedBad=fixture([{type:'Pix (Máquina)',cents:5990},{type:'Pix (CNPJ)',cents:359}],{gross:5990,discount:359});
+  mixedBad.qa.begin(mixedBad.event(),mixedBad.finish);await tick();assert.equal(mixedBad.calls.filter(c=>c.action==='home').length,0);
+  const mixedGood=fixture([{type:'Pix (Máquina)',cents:4000},{type:'Dinheiro',cents:1631}],{gross:5990,discount:359});
+  mixedGood.qa.begin(mixedGood.event(),mixedGood.finish);await tick();assert.equal(mixedGood.calls.find(c=>c.action==='home').payload.amountCents,4000);
+  const card=fixture([{type:'Cartão de Débito',cents:5631}],{gross:5990,discount:359});
+  card.qa.begin(card.event(),card.finish);await tick();assert.equal(card.calls.find(c=>c.action==='home').payload.amountCents,5631);
+  console.log('PASS discount: Pix 5990 -> 5631, card already net, mixed, no native update, changed after send');
+}
+(async()=>{await pixThenDebit();await twoRows();await threeRows();await mixed();await failure();await single();await discountCases();console.log('ALL MULTIFORM AND DISCOUNT TESTS PASSED')})().catch(err=>{console.error(err);process.exitCode=1});

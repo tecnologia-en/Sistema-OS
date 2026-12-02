@@ -1,3 +1,8 @@
+Enfoque OS 1.0.14 - N960K 1.7.8.40 (descontos no SIGE).
+A correcao respeita o total liquido nativo; nao altera autorizacao do desconto.
+Em pagamentos mistos com divergencia, revisar no SIGE antes da cobranca.
+Versao testada em simulacao, sem homologacao bancaria real.
+
 Enfoque OS 1.0.7 - N960K 1.7.8.39 (multiforma).
 
 Enfoque OS 1.0.5 - N960K 1.7.8.38, piloto de sincronizacao do ledger.
