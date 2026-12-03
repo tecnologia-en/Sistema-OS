@@ -81,13 +81,13 @@ class MyComputer053(unittest.TestCase):
     def test_compact_id_icon_is_small_svg(self):
         path=TREE/"usr/share/icons/EnfoqueFluent/scalable/apps/enfoque-computer-small.svg"
         root=ET.parse(path).getroot()
-        self.assertEqual(root.attrib["width"],"18")
-        self.assertEqual(root.attrib["height"],"18")
+        self.assertEqual(root.attrib["width"],"24")
+        self.assertEqual(root.attrib["height"],"24")
         self.assertIn("enfoque-computer-small",
             (TREE/"usr/share/applications/enfoque-id.desktop").read_text())
         css=(TREE/"usr/share/themes/EnfoqueModern/gtk-3.0/panel.css").read_text()
         self.assertIn("#launcher-12",css)
-        self.assertIn("-gtk-icon-transform: scale(.80)",css)
+        self.assertIn("-gtk-icon-transform: scale(.92)",css)
 
     def test_menu_is_rounded_borderless_glass_without_compositor(self):
         shell=(TREE/"usr/local/bin/enfoque-desktop-shell").read_text()

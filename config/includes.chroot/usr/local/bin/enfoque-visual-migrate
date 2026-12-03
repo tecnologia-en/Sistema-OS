@@ -11,3 +11,54 @@ for rel,previous in FILES.items():
     if not p.exists() or (previous and hashlib.sha256(p.read_bytes()).hexdigest()==previous):
         p.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(source,p)
+
+# Retire only the explicit FEIRA1 preview overrides when the package becomes
+# official. This runs before XFCE starts; other users' custom settings remain.
+def retire_preview(home):
+    config=home/'.config'
+    preview=config/'enfoque-os/visual-preview-feira1'
+    if not preview.is_dir() or preview.is_symlink():
+        return
+    backup=preview/'backup'/'official-1.0.15'
+    backup.mkdir(parents=True,exist_ok=True)
+    def keep(p):
+        dest=backup/str(p.relative_to(config)).replace('/','__')
+        if not dest.exists():
+            shutil.copy2(p,dest)
+    def replace_line(p,old,new):
+        if not p.is_file() or p.is_symlink():
+            return
+        text=p.read_text()
+        if old not in text:
+            return
+        keep(p)
+        p.write_text(text.replace(old,new,1))
+    panel=config/'xfce4/panel'
+    for ident,name,icon in (
+        (1,'enfoque-menu','enfoque-start'),
+        (8,'enfoque-background','enfoque-chevron-up'),
+        (12,'enfoque-id','enfoque-computer-small')):
+        directory=panel/f'launcher-{ident}'
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        asset='enfoque-start-mascote.png' if ident==1 else icon+'.svg'
+        for p in directory.glob('*.desktop'):
+            replace_line(p,f'Icon={preview}/icons/{asset}\n',f'Icon={icon}\n')
+    for ident,name in ((13,'enfoque-bateria-painel'),(19,'enfoque-rede-painel')):
+        replace_line(panel/f'genmon-{ident}.rc',f'Command={preview}/{name}\n',f'Command=/usr/local/bin/{name}\n')
+    css=config/'gtk-3.0/gtk.css'
+    if css.is_file() and not css.is_symlink():
+        text=css.read_text()
+        marker='/* FEIRA1 local preview */'
+        if marker in text:
+            # Only remove the exact pilot-added suffix, not unrelated CSS.
+            known_prefix=text.split(marker,1)[0]
+            if hashlib.sha256(css.read_bytes()).hexdigest()=='8b7cb234196c60083571dc26086854d8697e893fca6f956494f0d21eb6cd9a6a':
+                keep(css)
+                css.write_text(known_prefix.rstrip()+'\n')
+    autostart=config/'autostart/enfoque-desktop-shell.desktop'
+    if autostart.is_file() and not autostart.is_symlink() and f'Exec={preview}/enfoque-desktop-shell daemon\n' in autostart.read_text():
+        keep(autostart)
+        autostart.unlink()
+
+retire_preview(Path.home())

@@ -120,6 +120,23 @@ button.enfoque-action:hover {background-image:none; background-color:rgba(191,21
  background-color:rgba(9,17,30,.23); background-image:none;
  border-radius:0 0 18px 18px;
 }
+.enfoque-background-surface {
+ background-color:#202e43; background-image:linear-gradient(145deg,#2b3e58,#1e2d43 70%);
+ border:1px solid rgba(160,198,234,.18); border-radius:16px;
+}
+.enfoque-bg-header {font-size:14px;font-weight:700;color:#f3f8ff;}
+.enfoque-bg-count {font-size:10px;color:#b5cbe0;}
+.enfoque-bg-section {font-size:11px;font-weight:600;color:#d6e5f5;}
+.enfoque-bg-card {background-color:rgba(8,17,31,.24);background-image:none;border:1px solid rgba(161,195,229,.12);border-radius:12px;padding:10px;}
+.enfoque-bg-icon {background-image:none;background-color:rgba(165,204,240,.075);border:1px solid transparent;border-radius:9px;box-shadow:none;padding:5px;}
+.enfoque-bg-icon:hover {background-color:rgba(135,194,249,.2);border-color:rgba(141,201,250,.3);}
+.enfoque-bg-close {background-image:none;background-color:transparent;border:0;border-radius:7px;box-shadow:none;color:#c3d5e8;padding:2px 6px;min-height:23px;min-width:23px;}
+.enfoque-bg-close:hover {background-color:rgba(198,220,245,.15);}
+.enfoque-bg-level {font-weight:700;font-size:11px;color:#b5dfff;}
+.enfoque-bg-slider {padding:3px 0;}
+.enfoque-bg-slider trough {min-height:5px;border-radius:4px;background:#101d31;border:0;box-shadow:none;}
+.enfoque-bg-slider highlight {min-height:5px;background:#79bdf8;border-radius:4px;border:0;}
+.enfoque-bg-slider slider {min-width:13px;min-height:13px;background:#e4f3ff;background-image:none;border:1px solid #9ad3fc;border-radius:50%;box-shadow:none;}
 progressbar trough {min-height:7px; background:#25446e;border-radius:6px;}
 progressbar progress {background:#6bc9ff;border-radius:6px;}
 """
@@ -246,6 +263,9 @@ class DesktopShell:
         self.search_text=None
         self.init_css()
         self.build_menu()
+        menu=self.windows["menu"]
+        menu.get_child().show_all()
+        menu.realize()
         self.build_notifications()
         self.build_printers()
         self.build_calendar()
@@ -265,8 +285,9 @@ class DesktopShell:
             w,h=min(600,sw-18),min(570,sh-76)
             x=max(7,(sw-w)//2)
         elif name=="background":
-            w,h=min(344,sw-22),min(240,sh-76)
-            x=sw-w-12
+            w,h=min(304,sw-22),min(214,sh-76)
+            anchor=getattr(self,"_background_anchor",sw-280)
+            x=max(8,min(sw-w-8,anchor-w//2))
         elif name=="notifications":
             w,h=min(422,sw-22),min(580,sh-76)
             x=sw-w-12
@@ -276,23 +297,35 @@ class DesktopShell:
         else:
             w,h=min(354,sw-22),min(415,sh-76)
             x=sw-w-12
-        return x,max(8,sh-h-63),w,h
+        return x,max(8,sh-h-(54 if name=="background" else 63)),w,h
     def window(self,name,title):
-        win=Gtk.Window(Gtk.WindowType.TOPLEVEL)
+        win=Gtk.Window(type=Gtk.WindowType.POPUP if name=="background" else Gtk.WindowType.TOPLEVEL)
         win.set_title(title)
         win.set_decorated(False)
         win.set_skip_taskbar_hint(True)
         win.set_skip_pager_hint(True)
         win.set_keep_above(True)
+        if name=="background":
+            win.set_accept_focus(False)
+            win.set_focus_on_map(False)
         win.set_resizable(False)
         win.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU if name=="menu" else Gdk.WindowTypeHint.UTILITY)
         win.set_border_width(0)
         styled(win,"enfoque-surface")
+        if name=="background":
+            styled(win,"enfoque-background-surface")
         x,y,w,h=self.geometry(name)
         win.set_default_size(w,h)
         win.set_size_request(w,h)
         win.move(x,y)
-        win.connect("focus-out-event", lambda *_:GLib.idle_add(win.hide))
+        if name=="menu":
+            win.connect("focus-out-event", self._menu_focus_out)
+            win.connect("focus-in-event", lambda *_: self._cancel_menu_focus_hide())
+        elif name=="background":
+            win.connect("focus-out-event",self._background_focus_out)
+            win.connect("hide",lambda *_:self._cancel_background_hide())
+        else:
+            win.connect("focus-out-event", lambda *_:GLib.idle_add(win.hide))
         win.connect("key-press-event", lambda _,event: win.hide() if event.keyval==Gdk.KEY_Escape else None)
         # Rounded corners use XShape on systems without a compositor; with an
         # active compositor RGBA also prevents dark square window corners.
@@ -623,6 +656,105 @@ class DesktopShell:
         prefs=Path.home()/".config/enfoque-os"
         return not (prefs/"animations-disabled").exists()
 
+    def _cancel_menu_focus_hide(self):
+        source=getattr(self,"_menu_focus_hide_id",None)
+        if source is not None:
+            GLib.source_remove(source)
+            self._menu_focus_hide_id=None
+        return False
+
+    def _menu_focus_out(self,win,_event):
+        # A launcher click can take focus before its command reaches the socket.
+        # Leave the menu mapped until that click is released and handled.
+        self._cancel_menu_focus_hide()
+        released_at=None
+        screen=win.get_screen()
+        root=screen.get_root_window()
+        pointer=win.get_display().get_default_seat().get_pointer()
+        def pointer_state():
+            _,x,y,mask=root.get_device_position(pointer)
+            return (0<=x<50 and screen.get_height()-48<=y<screen.get_height(),
+                    bool(mask & Gdk.ModifierType.BUTTON1_MASK))
+        over,_=pointer_state()
+        if not over:
+            def hide_other():
+                self._menu_focus_hide_id=None
+                if not win.is_active():
+                    win.hide()
+                return False
+            self._menu_focus_hide_id=GLib.idle_add(hide_other)
+            return False
+        def check():
+            nonlocal released_at
+            if not win.get_visible() or win.is_active():
+                self._menu_focus_hide_id=None
+                return False
+            over,down=pointer_state()
+            if down and over:
+                released_at=None
+                return True
+            if released_at is None:
+                released_at=time.monotonic()
+            if time.monotonic()-released_at<.25:
+                return True
+            self._menu_focus_hide_id=None
+            win.hide()
+            return False
+        self._menu_focus_hide_id=GLib.timeout_add(25,check)
+        return False
+
+    def _cancel_background_hide(self):
+        source=getattr(self,"_background_hide_id",None)
+        if source is not None:
+            GLib.source_remove(source)
+            self._background_hide_id=None
+        return False
+
+    def _background_pointer(self,win):
+        screen=win.get_screen()
+        root=screen.get_root_window()
+        pointer=win.get_display().get_default_seat().get_pointer()
+        _,x,y,mask=root.get_device_position(pointer)
+        return x,y,bool(mask & Gdk.ModifierType.BUTTON1_MASK)
+
+    def _background_focus_out(self,win,_event):
+        # The background popup never requests focus. Dismiss by pointer only.
+        return False
+
+    def _watch_background(self,win):
+        self._cancel_background_hide()
+        panel_release=None
+        previous=False
+        def check():
+            nonlocal panel_release,previous
+            if not win.get_visible():
+                self._background_hide_id=None
+                return False
+            x,y,down=self._background_pointer(win)
+            left,top=win.get_position();w,h=win.get_size()
+            inside=left<=x<left+w and top<=y<top+h
+            on_panel=y>=win.get_screen().get_height()-48
+            if getattr(self.background,"context_active",False):
+                panel_release=None
+                previous=down
+                return True
+            if down and not previous and not inside:
+                if on_panel:
+                    panel_release=-1
+                else:
+                    self._background_hide_id=None
+                    win.hide()
+                    return False
+            if panel_release==-1 and not down:
+                panel_release=time.monotonic()
+            if panel_release is not None and panel_release>=0 and time.monotonic()-panel_release>.3:
+                self._background_hide_id=None
+                win.hide()
+                return False
+            previous=down
+            return True
+        self._background_hide_id=GLib.timeout_add(25,check)
+
     def _stop_menu_animation(self):
         source_id=getattr(self,"_menu_animation_id",None)
         if source_id is not None:
@@ -633,10 +765,9 @@ class DesktopShell:
             menu.set_opacity(1.0)
 
     def _animate_menu_open(self,win,final_x,final_y):
-        # Very light Win11-style ease-out: 13px rise and 180ms fade.
-        # No compositor/package changes here; Picom provides window fades.
+        # Short 96 ms upward glide, without changing window opacity.
         started=time.monotonic()
-        duration=.180
+        duration=.096
         def frame():
             if not win.get_visible():
                 self._menu_animation_id=None
@@ -644,8 +775,7 @@ class DesktopShell:
                 return False
             portion=min(1.0,(time.monotonic()-started)/duration)
             eased=1.0-(1.0-portion)**3
-            win.set_opacity(.16+.84*eased)
-            win.move(final_x,final_y+round(13*(1.0-eased)))
+            win.move(final_x,final_y+round(22*(1.0-eased)))
             if portion>=1.0:
                 self._menu_animation_id=None
                 return False
@@ -653,6 +783,8 @@ class DesktopShell:
         self._menu_animation_id=GLib.timeout_add(16,frame)
 
     def hide_all(self):
+        self._cancel_menu_focus_hide()
+        self._cancel_background_hide()
         self._stop_menu_animation()
         for w in self.windows.values():
             w.hide()
@@ -666,6 +798,9 @@ class DesktopShell:
         if was:
             return
         if name=="background":
+            px,py,_=self._background_pointer(win)
+            if py>=win.get_screen().get_height()-48 and px>win.get_screen().get_width()//2:
+                self._background_anchor=px
             self.background.prepare()
         elif name=="notifications":
             self.refresh_notifications(force=True)
@@ -681,13 +816,17 @@ class DesktopShell:
         x,y,w,h=self.geometry(name)
         animate=(name=="menu" and self._pilot_animations_enabled())
         if animate:
-            win.set_opacity(.16)
-            win.move(x,y+13)
+            win.set_opacity(1.0)
+            win.move(x,y+22)
         else:
             win.set_opacity(1.0)
             win.move(x,y)
         win.show_all()
-        win.present()
+        if name=="background":
+            self.background.position()
+            self._watch_background(win)
+        else:
+            win.present()
         if name=="menu":
             if animate:
                 self._animate_menu_open(win,x,y)

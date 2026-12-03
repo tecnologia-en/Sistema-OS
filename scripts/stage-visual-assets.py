@@ -142,6 +142,34 @@ def install_enfoque_panel():
   border: none; background-image: none;
   box-shadow: inset 0 -3px #ffb454;
 }
+/* Enfoque OS 1.0.15: menu e indicadores */
+
+#XfcePanelWindow #launcher-12 image { -gtk-icon-transform: scale(.92); }
+#XfcePanelWindow #launcher-8 image { -gtk-icon-transform: scale(.80); }
+/* Mascote: contorno pela transparencia, sem fundo retangular. */
+#XfcePanelWindow #launcher-1 button,
+#XfcePanelWindow #launcher-1 button:hover,
+#XfcePanelWindow #launcher-1 button:active,
+#XfcePanelWindow #launcher-1 button:checked {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 0;
+    margin: 4px 2px;
+    padding: 0 5px;
+}
+#XfcePanelWindow #launcher-1 image {
+    -gtk-icon-transform: scale(1.16);
+    -gtk-icon-shadow: -1px 0 0 rgba(116,199,255,.92), 1px 0 0 rgba(116,199,255,.92), 0 -1px 0 rgba(116,199,255,.92), 0 1px 0 rgba(116,199,255,.92), 0 0 3px rgba(60,161,255,.60);
+}
+#XfcePanelWindow #launcher-1 button:hover image {
+    -gtk-icon-shadow: -1px 0 0 rgba(209,239,255,1), 1px 0 0 rgba(209,239,255,1), 0 -1px 0 rgba(209,239,255,1), 0 1px 0 rgba(209,239,255,1), 0 0 5px rgba(60,171,255,.92);
+}
+#XfcePanelWindow #launcher-1 button:active image {
+    -gtk-icon-transform: scale(1.08);
+}
+
 """
     installed = 0
     for theme_dir in sorted(theme_root.glob("Aerobird-*-hdpi")):

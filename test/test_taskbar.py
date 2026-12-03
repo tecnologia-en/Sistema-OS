@@ -66,7 +66,7 @@ class TaskbarTests(unittest.TestCase):
     def test_windows_11_search_and_transparent_glass_taskbar(self):
         panel = self.panel
         background = panel.find("./property[@name='background-rgba']")
-        self.assertEqual(float(background.findall("./value")[-1].get("value")), 1.0)
+        self.assertEqual(float(background.findall("./value")[-1].get("value")), 0.76)
         for plugin_id in (7, 15):
             plugin = self.plugins.find(f"./property[@name='plugin-{plugin_id}']")
             self.assertEqual(plugin.find("./property[@name='expand']").get("value"), "true")

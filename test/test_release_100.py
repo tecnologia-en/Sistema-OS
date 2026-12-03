@@ -37,7 +37,8 @@ class Release100(unittest.TestCase):
         self.assertNotIn('os.uname().nodename=="salao-ilha"',source)
         self.assertIn('if animate:',source)
         self.assertIn('self._animate_menu_open(win,x,y)',source)
-        self.assertIn("duration=.180",source)
+        self.assertIn("duration=.096",source)
+        self.assertNotIn("win.set_opacity(.16",source)
         self.assertIn("GLib.timeout_add(16,frame)",source)
         self.assertIn("self.search_text.grab_focus()",source)
 

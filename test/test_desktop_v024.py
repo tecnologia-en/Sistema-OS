@@ -66,8 +66,12 @@ class DesktopV024Tests(unittest.TestCase):
                  "enfoque-diagnostico", "enfoque-sobre", "enfoque-inscrever")
         for name in names:
             icon = ET.parse(ICONS / (name + ".svg")).getroot()
-            self.assertEqual(icon.get("viewBox"), "0 0 64 64")
-            self.assertGreater(len(list(icon)), 3)
+            if name == "enfoque-start":
+                self.assertEqual(icon.get("viewBox"), "0 0 48 48")
+                self.assertIsNotNone(icon.find("{http://www.w3.org/2000/svg}image"))
+            else:
+                self.assertEqual(icon.get("viewBox"), "0 0 64 64")
+                self.assertGreater(len(list(icon)), 3)
         settings = (CONFIG / "etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml").read_text()
         self.assertIn('value="Aerobird-Sky-hdpi"', settings)
         css = CONFIG / "etc/skel/.config/gtk-3.0/gtk.css"
