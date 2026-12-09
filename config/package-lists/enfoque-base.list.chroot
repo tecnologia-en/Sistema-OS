@@ -135,6 +135,7 @@ python3-cups
 cups-filters
 ipp-usb
 system-config-printer
+cups-pk-helper
 printer-driver-gutenprint
 printer-driver-escpr
 printer-driver-hpcups

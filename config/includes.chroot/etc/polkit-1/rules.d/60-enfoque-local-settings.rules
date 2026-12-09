@@ -1,0 +1,31 @@
+// Allow routine workstation configuration for an active local administrator.
+// Do not authorize an unrestricted root shell, remote sessions or kiosk/TEF.
+polkit.addRule(function(action, subject) {
+    if (!subject.local || !subject.active ||
+        subject.user === "enfoque-kiosk" || subject.user === "enfoque-tef" ||
+        !subject.isInGroup("sudo")) {
+        return;
+    }
+
+    var settings = [
+        "org.freedesktop.NetworkManager.settings.modify.own",
+        "org.freedesktop.NetworkManager.settings.modify.system",
+        "org.freedesktop.NetworkManager.network-control",
+        "org.freedesktop.NetworkManager.enable-disable-network",
+        "org.freedesktop.NetworkManager.enable-disable-wifi",
+        "org.freedesktop.NetworkManager.wifi.scan",
+        "org.opensuse.cupspkhelper.mechanism.devices-get",
+        "org.opensuse.cupspkhelper.mechanism.printer-set-default",
+        "org.opensuse.cupspkhelper.mechanism.printer-enable",
+        "org.opensuse.cupspkhelper.mechanism.printer-local-edit",
+        "org.opensuse.cupspkhelper.mechanism.printer-remote-edit",
+        "org.opensuse.cupspkhelper.mechanism.printeraddremove",
+        "org.opensuse.cupspkhelper.mechanism.class-edit",
+        "org.freedesktop.locale1.set-locale",
+        "org.freedesktop.locale1.set-keyboard",
+        "org.freedesktop.timedate1.set-timezone"
+    ];
+    if (settings.indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+});
