@@ -1,28 +1,33 @@
-# Enfoque OS 1.0.16 - NetBoot experimental
+# Enfoque OS 1.0.16 - NetBoot Lite (candidato)
 
-Branch isolada. Nao substitui a ISO original run134 nem publica pacotes no APT.
-A imagem Live usa Debian live-boot fetch=HTTP para baixar filesystem.squashfs
-para RAM. O instalador verifica montagem ramfs/tmpfs e SHA-256 antes de qualquer
-formatacao. O hash protege contra corrupcao durante transporte; nao autentica
-um servidor PXE malicioso. Usar somente rede cabeada confiavel, servidor TI
-controlado e hash validado a partir dos artefatos do GitHub.
+Unico modo de rede: NFSv3 TCP somente leitura e hard mount. Kernel e initrd
+via HTTP/iPXE; imagem Live por blocos, sem fetch integral/toram. Instalacao
+USB continua disponivel. A ISO original run134 e o APT permanecem intactos.
+O hash completo e calculado em blocos antes de tocar o disco; o servidor
+deve manter os arquivos imutaveis. Durante falhas temporarias, o cliente
+NFS espera o retorno do servidor. Falha permanente pode impedir a conclusao.
 
-## Preparacao de uma loja
-1. Em um PC auxiliar, extrair o bundle verificado, conferir SHA256SUMS e
-   substituir o IP 10.0.2.2 em boot.ipxe pelo IPv4 LAN desse PC (porta 8080).
-2. Servir a pasta pelo HTTP apenas na interface LAN; por exemplo:
-   python3 -m http.server 8080 --bind IP_DO_PC --directory /pasta/netboot
-3. Configurar o servidor PXE/iPXE existente para chainload do binario de
-   firmware (undionly.kpxe em BIOS, ipxe.efi ou snponly.efi em UEFI x86_64),
-   e passar a URL http://IP_DO_PC:8080/boot.ipxe ao iPXE. Nao ativar um
-   segundo servidor DHCP autoritativo; usar proxyDHCP ou DHCP existente,
-   com autorizacao do administrador da rede. Secure Boot nao homologado.
-4. Selecionar Network Boot IPv4 no computador alvo. O boot e somente Live;
-   a formatacao exige escolha e confirmacao manual no instalador.
-   Recomenda-se 8 GiB de RAM. Verificar a capacidade em hardware real.
-5. A VM de CI testa download HTTP via kernel/initrd, SHA-256, montagem RAM
-   e reconhecimento de disco descartavel. Isso nao comprova PXE da BIOS,
-   UEFI, compatibilidade de cada NIC ou instalacao/reboot de disco real.
+## PC auxiliar Linux (na mesma LAN cabeada)
+1. Reconstruir e conferir o bundle com SHA256_NETBOOT e SHA256SUMS.
+2. Extrair os arquivos em /srv/enfoque-netboot, mantendo live/filesystem.squashfs.
+   Usar permissoes de leitura para o NFS; somente o administrador pode alterar
+   os arquivos. Nao exportar outros diretorios.
+3. Ajustar o IPv4 em boot.ipxe (HTTP e nfsroot) para o IPv4 LAN do auxiliar.
+   Exportar /srv/enfoque-netboot apenas para o IP do alvo ou a sub-rede
+   autorizada (ro,sync,no_subtree_check,all_squash). Exemplo de configuracao
+   NFS para IP de teste: /srv/enfoque-netboot 192.168.1.50(ro,sync,no_subtree_check,all_squash).
+   Configurar NFSv3 TCP, rpcbind e mountd, com firewall limitado a LAN.
+   O auxiliar precisa estar ligado ate a instalacao acabar.
+4. Servir kernel, initrd e boot.ipxe via HTTP em interface LAN controlada.
+   Exemplo: python3 -m http.server 8080 --bind IP_DO_PC --directory /srv/enfoque-netboot
+5. Usar PXE/iPXE existente: undionly.kpxe (BIOS) ou ipxe.efi (UEFI x86_64).
+   Encadear boot.ipxe pela URL HTTP. Nao iniciar DHCP autoritativo concorrente.
+   Secure Boot e firmware especifico ainda nao homologados.
+6. Escolher Network Boot IPv4 no alvo. Ele entra no Live; a escolha do disco
+   e confirmacao manual continuam obrigatorias. Nao desconectar nenhum cabo.
+   O menu de distribuicao nao possui comandos de formatacao automatica.
 
-Nenhum dado de loja e apagado pela inicializacao de rede. Nao habilitar
-campanhas automaticas nem publicar o pacote experimental em repositorios.
+A build testa boot NFS em VMs de 2 e 4 GiB, checksum, NFS hard/ro e reconhecimento
+de disco descartavel. Tambem tenta instalacao completa num qcow2 em VM de 2 GiB.
+Aprovacao do CI nao equivale a homologacao de todos os firmwares, drivers ou
+primeiro reboot no hardware real. Validar em equipamento nao critico primeiro.

@@ -3,7 +3,7 @@
 set -eu
 modules=/etc/initramfs-tools/modules
 touch "$modules"
-for module in e1000 e1000e igc r8169 tg3 virtio_net r8152 atlantic; do
+for module in nfs e1000 e1000e igc r8169 tg3 virtio_net r8152 atlantic; do
     if ! grep -Eq "^${module}([[:space:]]|$)" "$modules"; then
         if find /lib/modules -type f -name "$module.ko*" -print -quit | grep -q .; then
             printf '%s\n' "$module" >> "$modules"

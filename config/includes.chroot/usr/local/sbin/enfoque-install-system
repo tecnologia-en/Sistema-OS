@@ -8,6 +8,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import json
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -39,32 +40,44 @@ def run(args, *, timeout=180, input=None, quiet=False):
 
 
 def verify_network_media(cmdline=None, image=None):
-    """Require a complete RAM-resident image and a pinned checksum before disk writes.
+    """Check the read-only NFS source and full SHA-256 before disk writes.
 
-    The checksum guards transfer integrity, not an untrusted PXE server. USB boot
-    keeps the original installation path. Never fall back to an unverified image.
+    NFS supplies blocks on demand; the hash is streamed in a bounded buffer.
+    A hard TCP mount allows temporary outages to recover without silently
+    substituting data. The trusted server must keep the exported image immutable.
     """
     args = (Path("/proc/cmdline").read_text() if cmdline is None else cmdline).split()
-    network = [a for a in args if a.startswith(("fetch=", "httpfs=", "netboot=", "nfsroot=")) or a == "netboot"]
-    hashes = [a.split("=", 1)[1] for a in args if a.startswith("enfoque.netboot.sha256=")]
-    if not network and not hashes:
+    modes = [x for x in args if x.startswith(("netboot=", "fetch=", "httpfs=", "ftpfs=")) or x == "netboot"]
+    roots = [x.split("=", 1)[1] for x in args if x.startswith("nfsroot=")]
+    hashes = [x.split("=", 1)[1] for x in args if x.startswith("enfoque.netboot.sha256=")]
+    if not modes and not roots and not hashes:
         return False
-    if (len(network) != 1 or not network[0].startswith("fetch=http://") or
-            not network[0].endswith("/filesystem.squashfs") or
-            len(hashes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", hashes[0])):
-        raise RuntimeError("NetBoot: use o menu oficial com fetch HTTP e SHA-256 valido.")
+    if (modes != ["netboot=nfs"] or len(roots) != 1 or
+            len(hashes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", hashes[0]) or
+            any(x == "toram" or x.startswith("toram=") for x in args)):
+        raise RuntimeError("NetBoot Lite: use o menu NFS oficial, sem toram e com SHA-256.")
+    host, sep, export = roots[0].partition(":")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError as exc:
+        raise RuntimeError("NetBoot Lite: servidor IPv4 invalido.") from exc
+    if not sep or not re.fullmatch(r"/[A-Za-z0-9_./-]+", export) or ".." in export.split("/"):
+        raise RuntimeError("NetBoot Lite: caminho de exportacao invalido.")
     image = SQUASH if image is None else Path(image)
     if not image.is_file():
-        raise RuntimeError("NetBoot: imagem Live nao encontrada.")
-    fs = run(["findmnt", "-n", "-o", "FSTYPE", "--target", str(image)], quiet=True).stdout.strip()
-    if fs not in ("ramfs", "tmpfs"):
-        raise RuntimeError("NetBoot: a imagem deve estar integralmente na RAM, fora do disco alvo.")
+        raise RuntimeError("NetBoot Lite: imagem Live nao encontrada.")
+    mount = run(["findmnt", "-n", "-o", "SOURCE,FSTYPE,OPTIONS", "--target", str(image)],
+                quiet=True).stdout.strip().split()
+    if (len(mount) != 3 or mount[0] != roots[0] or mount[1] != "nfs" or
+            not {"ro", "hard", "proto=tcp", "vers=3"}.issubset(set(mount[2].split(",")))):
+        raise RuntimeError("NetBoot Lite: necessario NFSv3 TCP hard, somente leitura, fora do disco alvo.")
     digest = hashlib.sha256()
+    print("NetBoot Lite: verificando imagem pela rede (memoria limitada)...", flush=True)
     with image.open("rb") as source:
         for block in iter(lambda: source.read(4 * 1024 * 1024), b""):
             digest.update(block)
     if digest.hexdigest() != hashes[0]:
-        raise RuntimeError("NetBoot: SHA-256 divergente; nenhuma formatacao autorizada.")
+        raise RuntimeError("NetBoot Lite: SHA-256 divergente; nenhuma formatacao autorizada.")
     print("ENFOQUE_NETBOOT_MEDIA_VERIFIED", flush=True)
     return True
 
@@ -510,7 +523,7 @@ def install(disk, confirmation, *, mode="erase", setup_code=None):
                Path("/usr/sbin/" + name).exists() or
                Path("/sbin/" + name).exists() for name in REQUIRED):
         raise RuntimeError("Dependencias de instalacao incompletas.")
-    verify_network_media()
+    network_lite = verify_network_media()
     candidates = {item["path"] for item in available_disks()}
     if disk not in candidates:
         raise ValueError("Disco nao elegivel, montado, removivel ou pequeno demais.")
@@ -530,7 +543,11 @@ def install(disk, confirmation, *, mode="erase", setup_code=None):
         esp, root = prepare_target(disk)
         mount_system(root, esp)
         print("Enfoque OS: extraindo o sistema...", flush=True)
-        run(["unsquashfs", "-f", "-d", str(TARGET), str(SQUASH)], timeout=2400)
+        extraction = ["unsquashfs", "-f"]
+        if network_lite:
+            # Default queues consume up to 512 MiB; bound queues on 2 GiB PCs.
+            extraction += ["-processors", "2", "-data-queue", "16", "-frag-queue", "16"]
+        run(extraction + ["-d", str(TARGET), str(SQUASH)], timeout=7200 if network_lite else 2400)
         if client is not None:
             provision_recovery(client, manifest)
         configure_system(disk, esp, root)
