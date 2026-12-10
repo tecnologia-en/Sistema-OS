@@ -58,7 +58,14 @@ def main():
             hashes={sha(x) for x in choices}
             if len(hashes)!=1:
                 raise RuntimeError("Ambiguous ISO component: "+pattern)
-            shutil.move(str(sorted(choices,key=lambda x: (x.is_symlink(),-len(x.name)))[0]),out/dest)
+            # Rock Ridge may restore /live with mode 0555. Rename/unlink
+            # from that directory fails for an unprivileged CI runner.
+            source=sorted(choices,key=lambda x: (x.is_symlink(),-len(x.name)))[0]
+            target=out/dest
+            shutil.copyfile(source,target)
+            target.chmod(0o644)
+            if sha(target) != next(iter(hashes)):
+                raise RuntimeError("Extracted component checksum mismatch: "+dest)
     (out/"live").mkdir(exist_ok=True)
     shutil.move(str(out/"filesystem.squashfs"),out/"live/filesystem.squashfs")
     digest=sha(out/"live/filesystem.squashfs")
