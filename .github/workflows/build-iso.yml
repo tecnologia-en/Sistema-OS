@@ -1,4 +1,5 @@
 name: Build Enfoque OS ISO
+# Build request: generate the installation ISO for the signed Enfoque OS 1.0.16 APT release.
 
 on:
   workflow_dispatch:
