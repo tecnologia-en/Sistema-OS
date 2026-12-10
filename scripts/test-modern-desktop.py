@@ -1,8 +1,28 @@
 #!/usr/bin/env python3
 """Run inside isolated Xvfb + session bus; no production devices or services."""
 import importlib.util
+import os
+import shlex
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+# AnyDesk is installed by the ISO chroot hook, not in this host-test container.
+# Provide a real, harmless desktop entry in an isolated XDG data directory.
+# Do not install or launch the real remote-support application in CI.
+fixture = tempfile.TemporaryDirectory(prefix="enfoque-tray-test-")
+fixture_root = Path(fixture.name)
+apps = fixture_root / "applications"
+apps.mkdir()
+marker = fixture_root / "activated"
+launcher = fixture_root / "anydesk-fixture"
+launcher.write_text("#!/bin/sh\nprintf ok > " + shlex.quote(str(marker)) + "\n")
+launcher.chmod(0o755)
+(apps / "anydesk.desktop").write_text(
+    "[Desktop Entry]\nType=Application\nName=AnyDesk CI fixture\n"
+    f"Exec={launcher}\nIcon=application-x-executable\nTerminal=false\n")
+os.environ["XDG_DATA_HOME"] = str(fixture_root)
 import gi
 gi.require_version("Gtk","3.0")
 from gi.repository import Gtk, Gio, GLib, Gdk
@@ -15,12 +35,12 @@ class Owner:
     def header(self,*args):
         return Gtk.Label(label="Em segundo plano")
 window=Gtk.Window()
-drawer=tray.BackgroundDrawer(Owner(),window)
+with patch.object(tray.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as probe:
+    drawer=tray.BackgroundDrawer(Owner(),window)
+    probe.assert_called_once()
+assert not drawer.legacy_shortcuts, "Inactive AnyDesk shown in drawer"
+assert not hasattr(drawer, "legacy"), "Removed XEmbed integration was restored"
 window.show_all()
-legacy=Gtk.StatusIcon.new_from_icon_name("network-wireless")
-legacy.set_title("Enfoque legacy test")
-legacy.set_visible(True)
-legacy.connect("activate",lambda *_: Path("/tmp/enfoque-tray-activated").write_text("ok"))
 bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
 xml=Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.kde.StatusNotifierItem">
 <property name="IconName" type="s" access="read"/><property name="Title" type="s" access="read"/>
@@ -44,7 +64,6 @@ def assert_ui():
         assert len(drawer.items)==1, "SNI item not registered"
         item=next(iter(drawer.items.values()))
         assert item["props"].get("Title")=="Enfoque SNI test",item
-        assert len(drawer.legacy.sockets)==1,"XEmbed icon not embedded"
         assert not drawer.empty.get_visible(),"Empty label still visible"
         class Event:
             button=1;x_root=10;y_root=10
@@ -68,25 +87,28 @@ def assert_ui():
             drawer.prepare();window.show_all()
             assert not drawer.brightness_box.get_visible(),"Desktop has a brightness slider"
             tray.laptop_backlight=previous
-        # Click the actual embedded legacy icon using XTest.
-        import ctypes,ctypes.util
-        socket=next(iter(drawer.legacy.sockets.values())).get_child()
-        origin=socket.get_window().get_origin()
-        x,y=origin[-2:]
-        xt=ctypes.CDLL(ctypes.util.find_library("Xtst"))
-        xt.XTestFakeMotionEvent.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_ulong]
-        xt.XTestFakeButtonEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
-        xt.XTestFakeMotionEvent(drawer.legacy.d,-1,x+14,y+14,0)
-        xt.XTestFakeButtonEvent(drawer.legacy.d,1,1,0);xt.XTestFakeButtonEvent(drawer.legacy.d,1,0,0)
-        drawer.legacy.x.XFlush(drawer.legacy.d)
+        # The 1.0.15+ drawer uses a launcher for active legacy applications,
+        # never embeds foreign X11 windows. Simulate the running-process probe
+        # while exercising the actual Gio lookup, GTK button and desktop launch.
+        with patch.object(tray.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as probe:
+            drawer.install_legacy_shortcuts()
+            drawer.install_legacy_shortcuts()
+            probe.assert_called_once()
+            assert probe.call_args.args[0][-1] == "/usr/bin/anydesk --tray"
+        assert set(drawer.legacy_shortcuts) == {"anydesk"}
+        shortcut=drawer.legacy_shortcuts["anydesk"]
+        assert shortcut.get_tooltip_text() == "AnyDesk - abrir aplicativo"
+        drawer.changed()
+        shortcut.emit("clicked")
+        assert not window.get_visible(), "Drawer stays open after shortcut activation"
     except Exception as exc:
         failures.append(str(exc))
-    GLib.timeout_add(600,finish)
+    GLib.timeout_add(1200,finish)
     return False
 def finish():
     try:
         assert activations==["Activate"],activations
-        assert Path("/tmp/enfoque-tray-activated").exists(),"Legacy icon click not delivered"
+        assert marker.exists() and marker.read_text()=="ok", "AnyDesk desktop shortcut did not launch fixture"
     except Exception as exc:
         failures.append(str(exc))
     Gtk.main_quit()
@@ -96,4 +118,5 @@ GLib.timeout_add_seconds(8,lambda: (failures.append("Timeout"),Gtk.main_quit(),F
 Gtk.main()
 if failures:
     raise SystemExit("FAILED: "+"; ".join(failures))
-print("PASS: real SNI registration/activation, XEmbed embedding/click, notebook/desktop slider visibility")
+fixture.cleanup()
+print("PASS: real SNI registration/activation, active/inactive AnyDesk shortcut and launch, notebook/desktop slider visibility; no XEmbed")

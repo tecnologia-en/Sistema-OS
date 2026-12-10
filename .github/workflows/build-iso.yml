@@ -37,6 +37,7 @@ on:
       - 'scripts/test-xfce-kiosk-policy.sh'
       - 'scripts/test-xfce-diversion.sh'
       - 'scripts/test-menu-glass.py'
+      - 'scripts/test-modern-desktop.py'
       - 'test/test_release_053.py'
       - 'test/test_release_054.py'
       - 'test/test_ui_055.py'
