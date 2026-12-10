@@ -1,0 +1,2 @@
+# Include broad storage and wired network drivers for PXE Live boot.
+MODULES=most

@@ -7,6 +7,7 @@ be started from the live ISO, by a local operator who chose the target disk.
 import argparse
 from contextlib import contextmanager, ExitStack
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,37 @@ def run(args, *, timeout=180, input=None, quiet=False):
         print("Enfoque OS: " + " ".join(map(str, args)), flush=True)
     return subprocess.run(args, check=True, timeout=timeout, text=True,
                           input=input, stdout=subprocess.PIPE if quiet else None)
+
+
+def verify_network_media(cmdline=None, image=None):
+    """Require a complete RAM-resident image and a pinned checksum before disk writes.
+
+    The checksum guards transfer integrity, not an untrusted PXE server. USB boot
+    keeps the original installation path. Never fall back to an unverified image.
+    """
+    args = (Path("/proc/cmdline").read_text() if cmdline is None else cmdline).split()
+    network = [a for a in args if a.startswith(("fetch=", "httpfs=", "netboot=", "nfsroot=")) or a == "netboot"]
+    hashes = [a.split("=", 1)[1] for a in args if a.startswith("enfoque.netboot.sha256=")]
+    if not network and not hashes:
+        return False
+    if (len(network) != 1 or not network[0].startswith("fetch=http://") or
+            not network[0].endswith("/filesystem.squashfs") or
+            len(hashes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", hashes[0])):
+        raise RuntimeError("NetBoot: use o menu oficial com fetch HTTP e SHA-256 valido.")
+    image = SQUASH if image is None else Path(image)
+    if not image.is_file():
+        raise RuntimeError("NetBoot: imagem Live nao encontrada.")
+    fs = run(["findmnt", "-n", "-o", "FSTYPE", "--target", str(image)], quiet=True).stdout.strip()
+    if fs not in ("ramfs", "tmpfs"):
+        raise RuntimeError("NetBoot: a imagem deve estar integralmente na RAM, fora do disco alvo.")
+    digest = hashlib.sha256()
+    with image.open("rb") as source:
+        for block in iter(lambda: source.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != hashes[0]:
+        raise RuntimeError("NetBoot: SHA-256 divergente; nenhuma formatacao autorizada.")
+    print("ENFOQUE_NETBOOT_MEDIA_VERIFIED", flush=True)
+    return True
 
 
 def live_media_disk():
@@ -478,6 +510,7 @@ def install(disk, confirmation, *, mode="erase", setup_code=None):
                Path("/usr/sbin/" + name).exists() or
                Path("/sbin/" + name).exists() for name in REQUIRED):
         raise RuntimeError("Dependencias de instalacao incompletas.")
+    verify_network_media()
     candidates = {item["path"] for item in available_disks()}
     if disk not in candidates:
         raise ValueError("Disco nao elegivel, montado, removivel ou pequeno demais.")
@@ -519,6 +552,7 @@ def install(disk, confirmation, *, mode="erase", setup_code=None):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--verify-netboot", action="store_true", help="Verify RAM image and list eligible disks; never writes disks")
     parser.add_argument("--list-disks", action="store_true")
     parser.add_argument("--diagnose-disks", action="store_true")
     parser.add_argument("--probe-disks", action="store_true",
@@ -528,7 +562,15 @@ def main():
     parser.add_argument("--mode", choices=("erase", "preserve"), default="erase")
     args = parser.parse_args()
     try:
-        if args.list_disks:
+        if args.verify_netboot:
+            if not verify_network_media():
+                raise RuntimeError("NetBoot: inicializacao pela rede nao detectada.")
+            disks = available_disks()
+            print(json.dumps(disks), flush=True)
+            if not disks:
+                raise RuntimeError("NetBoot: nenhum disco elegivel.")
+            print("ENFOQUE_NETBOOT_READY", flush=True)
+        elif args.list_disks:
             print(json.dumps(available_disks()))
         elif args.diagnose_disks or args.probe_disks:
             if args.probe_disks:
